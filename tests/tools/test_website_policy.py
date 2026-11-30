@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 
 import pytest
-import yaml
+import hermes_yaml as yaml
 
 from tests.tools.conftest import register_all_web_providers
 
@@ -297,13 +297,12 @@ def test_check_website_access_blocks_scheme_less_urls(tmp_path):
     assert blocked["rule"] == "blocked.test"
 
 
-def test_browser_navigate_returns_policy_block(monkeypatch):
-    from tools import browser_tool
+def test_browser_exec_returns_policy_block(monkeypatch):
+    from tools import browser_url_policy
 
-    # Allow SSRF check to pass so the policy check is reached
-    monkeypatch.setattr(browser_tool, "_is_safe_url", lambda url: True)
+    monkeypatch.setattr(browser_url_policy, "is_always_blocked_url", lambda url: False)
     monkeypatch.setattr(
-        browser_tool,
+        browser_url_policy,
         "check_website_access",
         lambda url: {
             "host": "blocked.test",
@@ -312,16 +311,9 @@ def test_browser_navigate_returns_policy_block(monkeypatch):
             "message": "Blocked by website policy",
         },
     )
-    class _NeverBackend:
-        def is_local(self):
-            return True
+    monkeypatch.setattr("tools.browser_session_cloud.is_local_backend", lambda: True)
 
-        def navigate(self, task_id, url):
-            pytest.fail("browser backend should not run for blocked URL")
-
-    monkeypatch.setattr(browser_tool, "_get_backend", lambda: _NeverBackend())
-
-    result = json.loads(browser_tool.browser_navigate("https://blocked.test"))
+    result = browser_url_policy.evaluate_url_safety("https://blocked.test")
 
     assert result["success"] is False
     assert result["blocked_by_policy"]["rule"] == "blocked.test"
@@ -431,19 +423,19 @@ class TestWebToolPolicy:
             pytest.fail(f"unexpected URL checked: {url}")
 
         class FakeFirecrawlClient:
-            def scrape(self, url, formats):
+            def scrape(self, url, formats, **kwargs):
                 return {
                     "markdown": "secret content",
                     "metadata": {
                         "title": "Redirected",
-                        "sourceURL": "https://blocked.test/final",
+                        "url": "https://blocked.test/final",
                     },
                 }
 
         # After the web-provider migration, the per-URL gate + firecrawl client
         # live in the plugin. Patch both at the plugin location.
         monkeypatch.setattr(firecrawl_provider, "check_website_access", fake_check)
-        monkeypatch.setattr(firecrawl_provider, "_get_firecrawl_client", lambda: FakeFirecrawlClient())
+        monkeypatch.setattr(firecrawl_provider, "_get_firecrawl_client", lambda _capability=None: FakeFirecrawlClient())
         monkeypatch.setattr("tools.interrupt.is_interrupted", lambda: False)
         monkeypatch.setenv("FIRECRAWL_API_KEY", "fake-key")
 
@@ -477,17 +469,17 @@ class TestWebToolPolicy:
             pytest.fail(f"unexpected website policy check for unsafe URL: {url}")
 
         class FakeFirecrawlClient:
-            def scrape(self, url, formats):
+            def scrape(self, url, formats, **kwargs):
                 return {
                     "markdown": "metadata credentials",
                     "metadata": {
                         "title": "Metadata",
-                        "sourceURL": "http://169.254.169.254/latest/meta-data/",
+                        "url": "http://169.254.169.254/latest/meta-data/",
                     },
                 }
 
         monkeypatch.setattr(firecrawl_provider, "check_website_access", fake_check)
-        monkeypatch.setattr(firecrawl_provider, "_get_firecrawl_client", lambda: FakeFirecrawlClient())
+        monkeypatch.setattr(firecrawl_provider, "_get_firecrawl_client", lambda _capability=None: FakeFirecrawlClient())
         monkeypatch.setattr("tools.interrupt.is_interrupted", lambda: False)
         monkeypatch.setenv("FIRECRAWL_API_KEY", "fake-key")
 
